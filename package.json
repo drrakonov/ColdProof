@@ -1,0 +1,26 @@
+{
+  "name": "founder-outreach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Indian Startup Cold-Outreach Platform inspired by mpped.com",
+  "engines": {
+    "node": ">=22.23.2"
+  },
+  "workspaces": [
+    "shared",
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run build -w shared && concurrently -n shared,api,web -c gray,cyan,magenta \"npm run dev -w shared\" \"npm run dev -w backend\" \"npm run dev -w frontend\"",
+    "build": "npm run build -w shared && npm run build -w backend && npm run build -w frontend",
+    "start": "npm run start -w backend",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w backend && npm run typecheck -w frontend",
+    "verify:emails": "npm run verify:emails -w backend",
+    "test": "npm run test -w backend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3"
+  }
+}
