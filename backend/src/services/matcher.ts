@@ -377,7 +377,7 @@ const BatchedRerankResponseSchema = z.object({
     z.object({
       id: z.string(),
       semantic_fit: z.number().min(0).max(100),
-      semantic_reason: z.string().max(70).optional(),
+      semantic_reason: z.string().optional(),
     })
   ),
 });
@@ -428,7 +428,7 @@ Use ONLY facts present in the candidate profile and startup summaries. Do not in
       startups: candidateSummary,
     }),
     schema: BatchedRerankResponseSchema,
-    maxCompletionTokens: 900,
+    maxCompletionTokens: 1800,
     temperature: 0.1,
   });
 
@@ -450,13 +450,14 @@ Use ONLY facts present in the candidate profile and startup summaries. Do not in
     );
 
     const reasons = [...match.match_reasons];
+    const cleanReason = llmItem.semantic_reason?.trim().slice(0, 70);
     if (
-      llmItem.semantic_reason &&
+      cleanReason &&
       llmItem.semantic_fit >= 65 &&
       reasons.length < 4 &&
-      !reasons.some((r) => r.toLowerCase() === llmItem.semantic_reason!.toLowerCase())
+      !reasons.some((r) => r.toLowerCase() === cleanReason.toLowerCase())
     ) {
-      reasons.push(llmItem.semantic_reason);
+      reasons.push(cleanReason);
     }
 
     return {

@@ -28,9 +28,9 @@ const BANNED_BUZZWORDS = [
 ];
 
 const DraftOutputSchema = z.object({
-  subject: z.string().min(3).max(150),
-  body: z.string().min(20).max(2000),
-  grounded_facts_used: z.array(z.string()).min(1).max(6),
+  subject: z.string().trim().min(3),
+  body: z.string().trim().min(20),
+  grounded_facts_used: z.array(z.string().trim().min(1)).min(1),
 });
 
 export function countWords(text: string): number {
@@ -174,10 +174,10 @@ STRICT RULES:
 3. Zero clichés or buzzwords ("hope this finds you well", "synergy", "rockstar", "ninja", "passionate", "disruptive", "game-changer", "circle back", "leverage").
 4. Ground EVERY claim strictly in the provided JSON facts. Never invent metrics, past jobs, degrees, or product details not explicitly present in the input.
 5. Structure: brief specific opener referencing recent_hook or product, 1-2 lines of concrete shared stack/project/background proof, and a low-friction 10-minute chat ask.
-Return strict JSON: {"subject":"...","body":"...","grounded_facts_used":["..."]}.`,
+Return strict JSON: {"subject":"...","body":"...","grounded_facts_used":["2 to 5 concise verified facts referenced in body"]}.`,
     userPrompt: JSON.stringify(verifiedFactPacket),
     schema: DraftOutputSchema,
-    maxCompletionTokens: 600,
+    maxCompletionTokens: 1500,
     temperature: regenerateHint ? 0.45 : 0.25,
   });
 
@@ -188,10 +188,10 @@ Return strict JSON: {"subject":"...","body":"...","grounded_facts_used":["..."]}
     if (words > 15 && words < 120 && !hasBuzzwords(cleanedBody)) {
       return GeneratedEmailSchema.parse({
         founder_id: founder.id,
-        subject: groqDraft.data.subject.replace(/\r?\n/g, ' ').trim(),
+        subject: groqDraft.data.subject.replace(/\r?\n/g, ' ').trim().slice(0, 140),
         body: cleanedBody,
         word_count: words,
-        grounded_facts_used: groqDraft.data.grounded_facts_used,
+        grounded_facts_used: groqDraft.data.grounded_facts_used.slice(0, 6),
         model_used: groqDraft.model,
       });
     }

@@ -257,7 +257,7 @@ Return a JSON object with exact keys:
 Never fabricate anything absent from the resume text.`,
     userPrompt: `Extract structured facts from this resume:\n\n${boundedText}`,
     schema: ExtractedProfileSchema,
-    maxCompletionTokens: 900,
+    maxCompletionTokens: 1800,
     temperature: 0.1,
   });
 

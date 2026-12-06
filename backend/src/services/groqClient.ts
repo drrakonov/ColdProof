@@ -66,7 +66,7 @@ export async function completeGroqJson<TSchema extends z.ZodTypeAny>(options: {
           { role: 'user', content: options.userPrompt },
         ],
         temperature: options.temperature ?? 0.2,
-        max_completion_tokens: options.maxCompletionTokens ?? 900,
+        max_completion_tokens: options.maxCompletionTokens ?? 1800,
         ...(supportsReasoningEffort ? { reasoning_effort: 'low' as const } : {}),
         response_format: { type: 'json_object' },
       });
