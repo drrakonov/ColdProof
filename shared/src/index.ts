@@ -139,9 +139,28 @@ export const MatchOverlapsSchema = z.object({
 });
 export type MatchOverlaps = z.infer<typeof MatchOverlapsSchema>;
 
+export const RetrievalTelemetrySchema = z.object({
+  bm25_score: z.number(),
+  bm25_rank: z.number().int().positive(),
+  dense_similarity: z.number().nullable(),
+  dense_rank: z.number().int().positive().nullable(),
+  rrf_score: z.number().nullable(),
+  rerank_score: z.number().nullable(),
+});
+export type RetrievalTelemetry = z.infer<typeof RetrievalTelemetrySchema>;
+
+export const PipelineModeSchema = z.enum([
+  'hybrid_rerank',
+  'bm25_rerank',
+  'hybrid_rrf',
+  'bm25_only',
+]);
+export type PipelineMode = z.infer<typeof PipelineModeSchema>;
+
 export const FounderMatchSchema = z.object({
   founder: StartupFounderSchema,
   score: z.number().min(0).max(100),
+  retrieval: RetrievalTelemetrySchema,
   breakdown: MatchBreakdownSchema,
   match_reasons: z.array(z.string()),
   overlaps: MatchOverlapsSchema,
@@ -151,6 +170,7 @@ export type FounderMatch = z.infer<typeof FounderMatchSchema>;
 export const RankMatchesRequestSchema = z.object({
   profile_id: z.string().default('default'),
   use_llm_rerank: z.boolean().default(true),
+  use_rerank: z.boolean().optional(),
   filters: z
     .object({
       search: z.string().optional(),
@@ -166,6 +186,10 @@ export type RankMatchesRequest = z.infer<typeof RankMatchesRequestSchema>;
 export const RankMatchesResponseSchema = z.object({
   matches: z.array(FounderMatchSchema),
   total: z.number().int().nonnegative(),
+  pipeline_mode: PipelineModeSchema,
+  embedding_model: z.string().nullable(),
+  rerank_model: z.string().nullable(),
+  reranked_count: z.number().int().nonnegative(),
   reranked_with_llm: z.boolean(),
 });
 export type RankMatchesResponse = z.infer<typeof RankMatchesResponseSchema>;

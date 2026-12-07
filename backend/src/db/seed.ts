@@ -22,7 +22,6 @@ export function loadSeedFounders(filePath: string = resolveSeedDataPath()): Star
   return parsedJson.map((entry) => StartupFounderSchema.parse(entry));
 }
 
-// Idempotently seeds founders from verified/seed JSON when the table is empty unless forced.
 export function seedFounders(
   db: DatabaseSync,
   options: { force?: boolean; filePath?: string } = {}

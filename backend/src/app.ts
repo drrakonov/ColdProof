@@ -13,6 +13,7 @@ import { healthRouter } from './routes/health.js';
 import { matchesRouter } from './routes/matches.js';
 import { outreachRouter } from './routes/outreach.js';
 import { profileRouter } from './routes/profile.js';
+import { loadFounderEmbeddings } from './services/founderEmbeddingsStore.js';
 
 function getAllowedOrigins(): Set<string> {
   const origins = new Set(
@@ -28,6 +29,7 @@ function getAllowedOrigins(): Set<string> {
 
 export function createApp() {
   seedFounders(getDb());
+  loadFounderEmbeddings();
   const app = express();
   const allowedOrigins = getAllowedOrigins();
 
@@ -54,7 +56,6 @@ export function createApp() {
           return;
         }
       } catch {
-        // Ignore malformed Origin headers and reject below.
       }
 
       callback(null, { origin: false });
@@ -74,7 +75,6 @@ export function createApp() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // Serve built frontend bundle in production when present
   const frontendDist = path.join(env.REPO_ROOT, 'frontend', 'dist');
   if (env.NODE_ENV === 'production' && fs.existsSync(frontendDist)) {
     app.use(express.static(frontendDist));

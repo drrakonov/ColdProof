@@ -1,42 +1,46 @@
 # ColdProof.
 
-ColdProof helps you find the right Indian startup founders for your background and write short, personalized cold emails that actually get read—without ever spamming anyone.
+ColdProof matches your background against Indian startup founders and drafts short, grounded cold emails sent only to your own inbox.
 
 ## How It Works
 
-1. **Upload Your Resume:** Drop in your PDF resume or paste your background. ColdProof pulls out your skills, projects, education, and past companies so you can tweak them and set your preferred role, city, sector, and startup stage.
-2. **See Your Best Matches:** Instead of a random directory, ColdProof ranks 38 Indian startups based on how well they fit *you* and shows clear tags explaining why each founder is a match.
-3. **Inspect the Founder:** Click any startup to see the founder's background, what the company recently launched or raised, your exact shared overlaps, and their likely work email.
-4. **Draft a Short Email:** Generate a plain-text cold email under 120 words built strictly from real facts in your profile and the startup's recent news—no fluff, no buzzwords.
-5. **Test-Send Safely & Track:** Send a test copy to your own inbox to see how it looks, then track every founder across Draft, Test Sent, Replied, and Follow-Up.
+1. Upload a PDF resume or paste your background. ColdProof extracts your skills, projects, education, and past companies so you can edit them and set your target role, city, sector, and stage.
+2. ColdProof searches and ranks 38 Indian startups against your profile and displays tags showing why each founder matched.
+3. Select a startup to inspect the founder's background, recent launch or funding news, shared overlaps, and predicted work email.
+4. Generate a plain-text cold email under 120 words built from your profile facts and the company's recent news.
+5. Send a test copy to your own email address and track outreach status across Draft, Test Sent, Replied, and Follow-Up.
+
+## Architecture
+
+![ColdProof Architecture](docs/architecture.png)
 
 ## How Matching & Reranking Works
 
-ColdProof ranks founders in two simple steps so the best fits always rise to the top:
+Founders are ranked in four sequential stages:
 
-- **Step 1 — Smart Scoring:** Every founder gets a score out of 100 based on six things: shared technical skills, matching industry, city or remote fit, preferred startup stage, shared colleges or past companies, and how closely your resume wording matches what the startup is building.
-- **Step 2 — AI Reranking:** The top 12 matches are reviewed together by an AI model in one pass. It reads the deeper context—like whether a project you built solves a problem that startup is currently facing—and adjusts the final order while adding a plain-English reason for the match.
+1. Filter startups by your chosen city or remote flag, stage, sector, search query, or verified email status.
+2. Score remaining founders in parallel using keyword matching (handling tech and Indian city aliases like *TS* for *TypeScript* and *Bangalore* for *Bengaluru*) and semantic similarity over pre-indexed startup profiles.
+3. Fuse both ranked lists to select the top 20 candidates.
+4. Pass those top 20 candidates with your profile to a neural reranker, which orders them by overall role, project, and domain fit.
 
-If the AI is unavailable, the first step still works on its own so rankings never break.
+Shared skills, sectors, colleges, and past companies are extracted separately to populate overlap tags and email facts. When external AI search or reranking is disabled or unreachable, ColdProof falls back to keyword ranking offline.
 
 ## The Indian Startup Dataset
 
-ColdProof comes preloaded with **38 Indian startups and founders** across Bengaluru (23), Delhi NCR (6), Mumbai (3), Chennai (3), Hyderabad (2), and Pune (1), including 21 remote-friendly teams. They span Pre-Seed to Growth stages across 10 sectors including AI, B2B SaaS, DevTools, Fintech, Consumer, Climate, and Healthtech.
+ColdProof ships with 38 Indian startups and founders across Bengaluru (23), Delhi NCR (6), Mumbai (3), Chennai (3), Hyderabad (2), and Pune (1), including 21 remote-friendly teams. Companies span Pre-Seed to Growth stages across 10 sectors: AI, B2B SaaS, DevTools, Fintech, Consumer, Climate, Healthtech, Logistics & Supply Chain, B2B Commerce, and Edtech.
 
 ## Email Finding & Verification
 
-To keep the project completely free, ColdProof predicts each founder's most likely work email based on company stage (early-stage founders usually use *firstname@company.com*, while larger startups use *first.last@company.com*) and runs a live domain check to confirm the company's mail server is active. All 38 startup domains are verified live (31 on Google Workspace, 4 on Microsoft 365, 2 on Proofpoint, and 1 on GoDaddy).
+ColdProof predicts each founder's work email by stage (*firstname@company.com* for early-stage teams, *first.last@company.com* for larger startups) and runs a live domain check to confirm an active mail server. All 38 domains are verified (31 on Google Workspace, 4 on Microsoft 365, 2 on Proofpoint, and 1 on GoDaddy).
 
-In a paid production setup, this extends into a 4-step check (filtering invalid formats, checking domain mail servers, detecting catch-all domains, and verifying individual inboxes), costing roughly **$10–$20 per 1,000 founders** compared to **$0** for this demo.
+A paid verification pipeline runs four checks (syntax filtering, domain mail server lookup, catch-all detection, and inbox probing) and costs roughly $10–$20 per 1,000 founders, compared to $0 for this demo.
 
 ## Safety First: No Real Founders Are Ever Emailed
 
-ColdProof is built as a showcase and strictly refuses to contact any real founder:
-
-- Every test email is sent **only to your own email address**, never to a founder's address.
-- You cannot enter a founder's email or any startup's company domain as your test email—the app blocks it automatically.
-- Every test email is clearly stamped with a **TEST SEND** banner showing that the real founder was blocked.
+- Test emails route exclusively to your configured test email address.
+- The app blocks saving any founder email or startup company domain as your test email.
+- Every test message carries a **TEST SEND** banner showing the founder's address was blocked.
 
 ## Built With
 
-React, TypeScript, Tailwind CSS, Node.js, Express, SQLite, and Groq's free-tier AI models—using 100% free and open-source tools.
+React, TypeScript, Tailwind CSS, Node.js, Express, SQLite, Jina AI (semantic search and neural reranking), and Groq (resume parsing and cold email drafting).

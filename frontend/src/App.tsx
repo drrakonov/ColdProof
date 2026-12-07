@@ -156,8 +156,21 @@ export function App() {
           <div className="hidden md:flex items-center gap-2 text-[11px] font-mono">
             {health ? (
               <>
-                <span className="px-2 py-0.5 rounded border border-[#E5E5E0] bg-[#FAF9F6] text-[#5C5C57]">
-                  {health.groq_configured ? `GROQ · ${health.groq_model}` : 'DETERMINISTIC ENGINE'}
+                <span
+                  className="px-2 py-0.5 rounded border border-[#E5E5E0] bg-[#FAF9F6] text-[#5C5C57]"
+                  title="Retrieval & reranking pipeline status"
+                >
+                  {health.jina_configured && health.founder_embeddings_loaded
+                    ? 'JINA V3 · HYBRID'
+                    : health.jina_configured
+                      ? 'JINA V3 · BM25+RERANK'
+                      : 'BM25 RETRIEVAL'}
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded border border-[#E5E5E0] bg-[#FAF9F6] text-[#5C5C57]"
+                  title="Groq is used strictly for resume parsing and cold email drafting"
+                >
+                  {health.groq_configured ? `GROQ DRAFT · ${health.groq_model}` : 'TEMPLATE DRAFT'}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${

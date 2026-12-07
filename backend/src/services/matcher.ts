@@ -1,137 +1,60 @@
-import { z } from 'zod';
-import {
-  STARTUP_STAGES,
-  type FounderMatch,
-  type StartupFounder,
-  type UserProfile,
+import type {
+  FounderMatch,
+  MatchBreakdown,
+  MatchOverlaps,
+  PipelineMode,
+  RankMatchesResponse,
+  RetrievalTelemetry,
+  StartupFounder,
+  UserProfile,
 } from '@founder-outreach/shared';
+import { env, isJinaConfigured } from '../config/env.js';
+import { scoreOkapiBM25, tokenizeForRetrieval } from './bm25.js';
+import { getPrecomputedFounderVectors } from './founderEmbeddingsStore.js';
 import { normalizeCity } from './foundersService.js';
-import { completeGroqJson } from './groqClient.js';
+import { cosineSimilarity, embedQueryCached, rerankWithJina } from './jinaClient.js';
+import {
+  canonicalTech,
+  founderToDocument,
+  profileToQueryDocument,
+} from './retrievalDocs.js';
 
-const TECH_ALIASES: Record<string, string> = {
-  postgres: 'postgresql',
-  postgresql: 'postgresql',
-  ts: 'typescript',
-  typescript: 'typescript',
-  js: 'javascript',
-  javascript: 'javascript',
-  node: 'node.js',
-  nodejs: 'node.js',
-  'node.js': 'node.js',
-  reactjs: 'react',
-  react: 'react',
-  nextjs: 'next.js',
-  'next.js': 'next.js',
-  k8s: 'kubernetes',
-  kubernetes: 'kubernetes',
-  golang: 'go',
-  go: 'go',
-  llms: 'llm',
-  llm: 'llm',
-  genai: 'llm',
-  'generative ai': 'llm',
-  'amazon web services': 'aws',
-  aws: 'aws',
-  'react native': 'react native',
-  'spring boot': 'spring boot',
-};
+const RRF_K = 60;
+const TOP_K_FOR_RERANK = 20;
 
-function canonicalTech(raw: string): string {
-  const lower = raw.trim().toLowerCase();
-  return TECH_ALIASES[lower] ?? lower;
-}
-
-const STOPWORDS = new Set([
-  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'across', 'over',
-  'using', 'built', 'build', 'builds', 'building', 'platform', 'software', 'system',
-  'systems', 'data', 'india', 'indian', 'team', 'teams', 'work', 'worked', 'years',
+const GENERIC_DEGREES = new Set([
+  'b.tech',
+  'm.tech',
+  'b.e.',
+  'b.eng.',
+  'm.sc.',
+  'mba',
+  'ph.d.',
+  'b.s.',
+  'm.s.',
+  'll.m.',
 ]);
 
-function tokenize(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9+.#\s]/g, ' ')
-    .split(/\s+/)
-    .map((t) => canonicalTech(t))
-    .filter((t) => t.length >= 2 && !STOPWORDS.has(t));
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
 }
 
-function computeCorpusSemanticScores(
-  profile: UserProfile,
-  founders: StartupFounder[]
-): Map<string, number> {
-  const docs = founders.map((f) => ({
-    id: f.id,
-    tokens: tokenize(
-      [
-        f.company_name,
-        f.role,
-        f.bio,
-        f.recent_hook,
-        ...f.sector_tags,
-        ...f.tech_stack,
-      ].join(' ')
-    ),
-  }));
+// jina-reranker-v3 outputs signed logits (e.g. -0.2..+0.6); map monotonically onto [0, 1].
+function calibrateRerankScoreToUnit(score: number): number {
+  if (!Number.isFinite(score)) return 0;
+  return 1 / (1 + Math.exp(-6 * score));
+}
 
-  const profileTokens = tokenize(
-    [
-      ...profile.skills,
-      ...profile.projects,
-      ...profile.interests,
-      ...profile.target_roles,
-      ...profile.target_sectors,
-      profile.raw_resume_excerpt.slice(0, 1500),
-    ].join(' ')
-  );
+function escapeRegex(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  const scores = new Map<string, number>();
-  if (profileTokens.length === 0 || docs.length === 0) {
-    for (const f of founders) scores.set(f.id, 0);
-    return scores;
-  }
-
-  const df = new Map<string, number>();
-  for (const doc of docs) {
-    for (const term of new Set(doc.tokens)) {
-      df.set(term, (df.get(term) ?? 0) + 1);
-    }
-  }
-
-  const N = docs.length + 1;
-  const idf = (term: string) => Math.log(1 + N / (1 + (df.get(term) ?? 0)));
-
-  const toVector = (tokens: string[]) => {
-    const tf = new Map<string, number>();
-    for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
-    const vec = new Map<string, number>();
-    for (const [term, count] of tf) {
-      vec.set(term, (1 + Math.log(count)) * idf(term));
-    }
-    return vec;
-  };
-
-  const queryVec = toVector(profileTokens);
-  let queryNorm = 0;
-  for (const w of queryVec.values()) queryNorm += w * w;
-  queryNorm = Math.sqrt(queryNorm);
-
-  for (const doc of docs) {
-    const docVec = toVector(doc.tokens);
-    let dot = 0;
-    let docNorm = 0;
-    for (const [term, w] of docVec) {
-      docNorm += w * w;
-      const qw = queryVec.get(term);
-      if (qw) dot += w * qw;
-    }
-    docNorm = Math.sqrt(docNorm);
-    const cosine = queryNorm > 0 && docNorm > 0 ? dot / (queryNorm * docNorm) : 0;
-    // Scale typical 0-0.55 cosine scores onto 0..100.
-    scores.set(doc.id, Math.min(100, Math.round(cosine * 210)));
-  }
-
-  return scores;
+function hasBoundaryPhrase(text: string, phrase: string): boolean {
+  const cleanPhrase = phrase.trim().toLowerCase();
+  if (!cleanPhrase) return false;
+  const regex = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(cleanPhrase)}(?:$|[^a-z0-9])`, 'i');
+  return regex.test(text);
 }
 
 function findAlumniOrInstitutionMatches(
@@ -139,20 +62,19 @@ function findAlumniOrInstitutionMatches(
   founderEducation: string[]
 ): string[] {
   const matches: string[] = [];
-  const genericDegrees = new Set(['b.tech', 'm.tech', 'b.e.', 'm.sc.', 'mba', 'ph.d.', 'b.s.']);
 
   for (const uEdu of userEducation) {
     const uNorm = uEdu.trim().toLowerCase();
-    if (!uNorm || genericDegrees.has(uNorm)) continue;
+    if (!uNorm || GENERIC_DEGREES.has(uNorm)) continue;
 
     for (const fEdu of founderEducation) {
       const fNorm = fEdu.trim().toLowerCase();
-      if (!fNorm || genericDegrees.has(fNorm)) continue;
+      if (!fNorm || GENERIC_DEGREES.has(fNorm)) continue;
 
+      const allowBoundary = Math.min(uNorm.length, fNorm.length) >= 4;
       if (
         uNorm === fNorm ||
-        (uNorm.length >= 4 && fNorm.includes(uNorm)) ||
-        (fNorm.length >= 4 && uNorm.includes(fNorm))
+        (allowBoundary && (hasBoundaryPhrase(fNorm, uNorm) || hasBoundaryPhrase(uNorm, fNorm)))
       ) {
         matches.push(fEdu);
       } else if (
@@ -170,6 +92,7 @@ function findAlumniOrInstitutionMatches(
       }
     }
   }
+
   return Array.from(new Set(matches));
 }
 
@@ -178,71 +101,105 @@ function findCompanyMatches(
   founderCompanies: string[]
 ): string[] {
   const matches: string[] = [];
+
   for (const uComp of userCompanies) {
     const uNorm = uComp.trim().toLowerCase();
     if (uNorm.length < 2) continue;
+
     for (const fComp of founderCompanies) {
       const fNorm = fComp.trim().toLowerCase();
       if (fNorm.length < 2) continue;
-      const allowSubstring = Math.min(uNorm.length, fNorm.length) >= 4;
+
+      const allowBoundary = Math.min(uNorm.length, fNorm.length) >= 4;
       if (
         uNorm === fNorm ||
-        (allowSubstring && (fNorm.includes(uNorm) || uNorm.includes(fNorm)))
+        (allowBoundary && (hasBoundaryPhrase(fNorm, uNorm) || hasBoundaryPhrase(uNorm, fNorm)))
       ) {
         matches.push(fComp);
       }
     }
   }
+
   return Array.from(new Set(matches));
 }
 
-export function scoreFounderDeterministically(
+function textMatchesTech(
+  rawText: string,
+  tokenizedText: Set<string>,
+  techName: string,
+  canonKey: string
+): boolean {
+  if (tokenizedText.has(canonKey)) {
+    return true;
+  }
+  const lower = techName.trim().toLowerCase();
+  // Guard short tokens (< 4 chars) against prose false positives; multi-word phrases use boundary check.
+  if (lower.includes(' ') || lower.includes('/')) {
+    return hasBoundaryPhrase(rawText, lower);
+  }
+  return false;
+}
+
+export interface FounderExplainability {
+  overlaps: MatchOverlaps;
+  match_reasons: string[];
+  breakdown: MatchBreakdown;
+}
+
+// Extracted strictly for UI overlap chips and email grounding; never mixed into ranking.
+export function extractFounderExplainability(
   profile: UserProfile,
   founder: StartupFounder,
-  semanticSimilarity: number
-): FounderMatch {
+  semanticRatio = 0
+): FounderExplainability {
   const userSkillMap = new Map<string, string>();
   for (const skill of profile.skills) {
-    userSkillMap.set(canonicalTech(skill), skill);
+    const canon = canonicalTech(skill);
+    if (canon && !userSkillMap.has(canon)) {
+      userSkillMap.set(canon, skill);
+    }
   }
-  const projectText = profile.projects.join(' ').toLowerCase();
+
+  const projectText = profile.projects.join(' ');
+  const projectTokens = new Set(tokenizeForRetrieval(projectText, { stripFieldLabels: false }));
+  const founderProseText = `${founder.bio} ${founder.recent_hook}`;
+  const founderProseTokens = new Set(
+    tokenizeForRetrieval(founderProseText, { stripFieldLabels: false })
+  );
 
   const matchedSkills: string[] = [];
-  const founderText = `${founder.bio} ${founder.recent_hook}`.toLowerCase();
   for (const tech of founder.tech_stack) {
     const canon = canonicalTech(tech);
-    if (userSkillMap.has(canon) || projectText.includes(canon)) {
+    if (
+      userSkillMap.has(canon) ||
+      textMatchesTech(projectText, projectTokens, tech, canon)
+    ) {
       matchedSkills.push(tech);
     }
   }
   for (const [canon, original] of userSkillMap) {
     if (
       !matchedSkills.some((m) => canonicalTech(m) === canon) &&
-      canon.length >= 3 &&
-      founderText.includes(canon)
+      textMatchesTech(founderProseText, founderProseTokens, original, canon)
     ) {
       matchedSkills.push(original);
     }
   }
 
-  const skillScore =
-    founder.tech_stack.length > 0
-      ? Math.min(100, Math.round((matchedSkills.length / Math.min(4, founder.tech_stack.length)) * 100))
-      : 0;
-
   const targetSectorSet = new Set(
-    [...profile.target_sectors, ...profile.interests].map((s) => s.toLowerCase())
+    [...profile.target_sectors, ...profile.interests]
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
   );
   const matchedSectors = founder.sector_tags.filter((tag) => {
-    const lower = tag.toLowerCase();
+    const lower = tag.trim().toLowerCase();
     return Array.from(targetSectorSet).some(
-      (target) => target === lower || target.includes(lower) || lower.includes(target)
+      (target) =>
+        target === lower ||
+        (Math.min(target.length, lower.length) >= 4 &&
+          (target.includes(lower) || lower.includes(target)))
     );
   });
-  const sectorScore =
-    profile.target_sectors.length === 0 && profile.interests.length === 0
-      ? 50
-      : Math.min(100, Math.round((matchedSectors.length / Math.max(1, founder.sector_tags.length)) * 100));
 
   const normalizedPrefs = profile.preferred_locations.map((loc) => normalizeCity(loc));
   const founderCity = normalizeCity(founder.city);
@@ -252,48 +209,13 @@ export function scoreFounderDeterministically(
   const remoteMatch = normalizedPrefs.includes('Remote') && founder.remote_friendly;
   const locationMatched =
     normalizedPrefs.length === 0 ? true : directCityMatch || remoteMatch;
-  const locationScore =
-    normalizedPrefs.length === 0
-      ? 60
-      : directCityMatch && remoteMatch
-        ? 100
-        : directCityMatch || remoteMatch
-          ? 90
-          : founder.remote_friendly
-            ? 35
-            : 0;
 
   const stageMatched =
     profile.preferred_stages.length === 0 ||
     profile.preferred_stages.includes(founder.stage);
-  let stageScore = 0;
-  if (profile.preferred_stages.length === 0) {
-    stageScore = 60;
-  } else if (profile.preferred_stages.includes(founder.stage)) {
-    stageScore = 100;
-  } else {
-    const founderIdx = STARTUP_STAGES.indexOf(founder.stage);
-    const minDistance = Math.min(
-      ...profile.preferred_stages.map((s) => Math.abs(STARTUP_STAGES.indexOf(s) - founderIdx))
-    );
-    stageScore = minDistance === 1 ? 50 : 10;
-  }
 
   const matchedEducation = findAlumniOrInstitutionMatches(profile.education, founder.education);
   const matchedCompanies = findCompanyMatches(profile.past_companies, founder.past_companies);
-  const backgroundAffinity = Math.min(
-    100,
-    matchedEducation.length * 55 + matchedCompanies.length * 65
-  );
-
-  const compositeScore = Math.round(
-    skillScore * 0.28 +
-      sectorScore * 0.22 +
-      locationScore * 0.15 +
-      stageScore * 0.15 +
-      backgroundAffinity * 0.1 +
-      semanticSimilarity * 0.1
-  );
 
   const matchReasons: string[] = [];
   if (matchedSkills.length > 0) {
@@ -318,11 +240,8 @@ export function scoreFounderDeterministically(
   if (profile.preferred_stages.includes(founder.stage)) {
     matchReasons.push(`${founder.stage} stage match`);
   }
-  if (semanticSimilarity >= 45 && matchReasons.length < 4) {
-    matchReasons.push('Strong product-to-project alignment');
-  }
   if (matchReasons.length === 0) {
-    matchReasons.push(`${founder.city} · ${founder.stage}`);
+    matchReasons.push(`${founderCity} · ${founder.stage}`);
   }
 
   const sharedFacts: string[] = [];
@@ -348,18 +267,26 @@ export function scoreFounderDeterministically(
   }
   sharedFacts.push(`Company milestone: ${founder.recent_hook}`);
 
+  const breakdown: MatchBreakdown = {
+    skill_overlap:
+      founder.tech_stack.length > 0
+        ? Math.min(100, Math.round((matchedSkills.length / founder.tech_stack.length) * 100))
+        : 0,
+    sector_fit:
+      targetSectorSet.size > 0
+        ? Math.min(
+            100,
+            Math.round((matchedSectors.length / Math.max(1, founder.sector_tags.length)) * 100)
+          )
+        : 0,
+    location_fit: locationMatched ? 100 : founder.remote_friendly ? 50 : 0,
+    stage_fit: stageMatched ? 100 : 0,
+    background_affinity:
+      matchedEducation.length > 0 || matchedCompanies.length > 0 ? 100 : 0,
+    semantic_similarity: Math.round(clamp01(semanticRatio) * 100),
+  };
+
   return {
-    founder,
-    score: Math.min(100, Math.max(0, compositeScore)),
-    breakdown: {
-      skill_overlap: skillScore,
-      sector_fit: sectorScore,
-      location_fit: locationScore,
-      stage_fit: stageScore,
-      background_affinity: backgroundAffinity,
-      semantic_similarity: semanticSimilarity,
-    },
-    match_reasons: matchReasons.slice(0, 4),
     overlaps: {
       matched_skills: matchedSkills,
       matched_sectors: matchedSectors,
@@ -369,113 +296,331 @@ export function scoreFounderDeterministically(
       stage_matched: stageMatched,
       shared_facts: sharedFacts,
     },
+    match_reasons: matchReasons.slice(0, 4),
+    breakdown,
   };
 }
 
-const BatchedRerankResponseSchema = z.object({
-  candidates: z.array(
-    z.object({
-      id: z.string(),
-      semantic_fit: z.number().min(0).max(100),
-      semantic_reason: z.string().optional(),
-    })
-  ),
-});
+interface StageCandidate {
+  founder: StartupFounder;
+  document: string;
+  bm25_score: number;
+  bm25_rank: number;
+  dense_similarity: number | null;
+  dense_rank: number | null;
+  rrf_score: number | null;
+  rerank_score: number | null;
+  stage1_sort_key: number;
+}
 
-// Rerank only the top 12 deterministic candidates via Groq to keep latency and token usage bounded.
+function assignCompetitionRanks<T>(
+  items: T[],
+  getScore: (item: T) => number
+): Map<T, number> {
+  const ranks = new Map<T, number>();
+  let currentRank = 1;
+  for (let idx = 0; idx < items.length; idx += 1) {
+    if (idx > 0 && Math.abs(getScore(items[idx - 1]) - getScore(items[idx])) > 1e-12) {
+      currentRank = idx + 1;
+    }
+    ranks.set(items[idx], currentRank);
+  }
+  return ranks;
+}
+
+function computePresentationScores(
+  ordered: StageCandidate[],
+  mode: PipelineMode
+): number[] {
+  if (ordered.length === 0) {
+    return [];
+  }
+
+  if (mode === 'hybrid_rerank' || mode === 'bm25_rerank') {
+    const rerankedScores = ordered.map((item) =>
+      item.rerank_score !== null
+        ? Math.round(calibrateRerankScoreToUnit(item.rerank_score) * 100)
+        : null
+    );
+
+    const rerankedValues = rerankedScores.filter((s): s is number => s !== null);
+    const minTopDisplay = rerankedValues.length > 0 ? Math.min(...rerankedValues) : 0;
+    const tailCeiling = Math.max(0, minTopDisplay - 1);
+
+    const tailCandidates = ordered.filter((item) => item.rerank_score === null);
+    const maxTailStage1 =
+      tailCandidates.length > 0
+        ? Math.max(...tailCandidates.map((c) => c.stage1_sort_key))
+        : 0;
+
+    return ordered.map((item, idx) => {
+      const topScore = rerankedScores[idx];
+      if (topScore !== null) {
+        return topScore;
+      }
+      if (tailCeiling === 0 || maxTailStage1 <= 0 || item.stage1_sort_key <= 0) {
+        return 0;
+      }
+      return Math.min(
+        tailCeiling,
+        Math.max(0, Math.round((item.stage1_sort_key / maxTailStage1) * tailCeiling))
+      );
+    });
+  }
+
+  if (mode === 'hybrid_rrf') {
+    if (ordered.length === 1) {
+      const only = ordered[0];
+      if (only.bm25_score <= 0 && (only.dense_similarity ?? 0) <= 0) {
+        return [0];
+      }
+      const sim = only.dense_similarity ?? 0.75;
+      return [Math.round(clamp01(sim > 0 ? sim : 0.75) * 100)];
+    }
+
+    const maxRrf = 2 / (RRF_K + 1);
+    const minRrf = 2 / (RRF_K + ordered.length);
+    const denom = maxRrf - minRrf;
+
+    return ordered.map((item) => {
+      const rrf = item.rrf_score ?? minRrf;
+      if (denom <= 0) return 0;
+      return Math.round(clamp01((rrf - minRrf) / denom) * 100);
+    });
+  }
+
+  const maxBm25 = ordered[0].bm25_score;
+  if (maxBm25 <= 0) {
+    return ordered.map(() => 0);
+  }
+  return ordered.map((item) =>
+    item.bm25_score <= 0 ? 0 : Math.min(90, Math.round((item.bm25_score / maxBm25) * 90))
+  );
+}
+
+export interface RankFoundersOptions {
+  useRerank?: boolean;
+  useLlmRerank?: boolean;
+  signal?: AbortSignal;
+  founderVectors?: ReadonlyMap<string, number[]>;
+}
+
 export async function rankFoundersHybrid(
   profile: UserProfile,
   founders: StartupFounder[],
-  options: { useLlmRerank?: boolean } = {}
-): Promise<{ matches: FounderMatch[]; rerankedWithLlm: boolean }> {
-  const semanticMap = computeCorpusSemanticScores(profile, founders);
-
-  const deterministicMatches = founders
-    .map((founder) =>
-      scoreFounderDeterministically(profile, founder, semanticMap.get(founder.id) ?? 0)
-    )
-    .sort((a, b) => b.score - a.score);
-
-  if (options.useLlmRerank === false || deterministicMatches.length === 0) {
-    return { matches: deterministicMatches, rerankedWithLlm: false };
+  options: RankFoundersOptions = {}
+): Promise<RankMatchesResponse> {
+  if (founders.length === 0) {
+    return {
+      matches: [],
+      total: 0,
+      pipeline_mode: 'bm25_only',
+      embedding_model: null,
+      rerank_model: null,
+      reranked_count: 0,
+      reranked_with_llm: false,
+    };
   }
 
-  const topSlice = deterministicMatches.slice(0, 12);
-  const candidateSummary = topSlice.map((m) => ({
-    id: m.founder.id,
-    company: m.founder.company_name,
-    founder: m.founder.founder_name,
-    stage: m.founder.stage,
-    sectors: m.founder.sector_tags,
-    stack: m.founder.tech_stack,
-    bio: m.founder.bio.slice(0, 220),
-    hook: m.founder.recent_hook.slice(0, 160),
-    overlaps: m.overlaps.matched_skills,
+  const rerankRequested = options.useRerank ?? options.useLlmRerank ?? true;
+  const queryDoc = profileToQueryDocument(profile);
+  const founderDocs = founders.map((founder) => ({
+    id: founder.id,
+    founder,
+    text: founderToDocument(founder),
   }));
 
-  const reranked = await completeGroqJson({
-    systemPrompt: `You score semantic alignment between a job-seeking builder and Indian startup founders.
-Return strict JSON: {"candidates":[{"id":"...","semantic_fit":0-100,"semantic_reason":"short <=50 char factual reason"}]}.
-Use ONLY facts present in the candidate profile and startup summaries. Do not invent facts.`,
-    userPrompt: JSON.stringify({
-      candidate: {
-        roles: profile.target_roles,
-        skills: profile.skills.slice(0, 15),
-        projects: profile.projects.slice(0, 4),
-        interests: profile.interests,
-        sectors: profile.target_sectors,
-      },
-      startups: candidateSummary,
-    }),
-    schema: BatchedRerankResponseSchema,
-    maxCompletionTokens: 1800,
-    temperature: 0.1,
-  });
+  const precomputedVectors = options.founderVectors ?? getPrecomputedFounderVectors();
+  const hasAnyCorpusVector =
+    precomputedVectors.size > 0 && founderDocs.some((doc) => precomputedVectors.has(doc.id));
 
-  if (!reranked) {
-    return { matches: deterministicMatches, rerankedWithLlm: false };
-  }
+  const queryVectorPromise =
+    hasAnyCorpusVector && isJinaConfigured()
+      ? embedQueryCached(queryDoc, { signal: options.signal })
+      : Promise.resolve(null);
 
-  const llmMap = new Map(reranked.data.candidates.map((c) => [c.id, c]));
-  const rerankedTop = topSlice.map((match) => {
-    const llmItem = llmMap.get(match.founder.id);
-    if (!llmItem) return match;
+  const bm25Results = scoreOkapiBM25(
+    founderDocs.map((d) => ({ id: d.id, text: d.text })),
+    queryDoc,
+    { k1: 1.5, b: 0.75 }
+  );
+  const bm25ById = new Map(bm25Results.map((r) => [r.id, r]));
 
-    const blendedSemantic = Math.round(
-      match.breakdown.semantic_similarity * 0.4 + llmItem.semantic_fit * 0.6
-    );
-    const blendedScore = Math.min(
-      100,
-      Math.max(0, Math.round(match.score * 0.78 + llmItem.semantic_fit * 0.22))
-    );
+  const queryVector = await queryVectorPromise;
 
-    const reasons = [...match.match_reasons];
-    const cleanReason = llmItem.semantic_reason?.trim().slice(0, 70);
-    if (
-      cleanReason &&
-      llmItem.semantic_fit >= 65 &&
-      reasons.length < 4 &&
-      !reasons.some((r) => r.toLowerCase() === cleanReason.toLowerCase())
-    ) {
-      reasons.push(cleanReason);
+  let denseActive = false;
+  const denseSimById = new Map<string, number | null>();
+  const denseRankById = new Map<string, number>();
+
+  if (queryVector !== null) {
+    const scoredDense: Array<{ id: string; similarity: number }> = [];
+    const missingDenseIds: string[] = [];
+
+    for (const doc of founderDocs) {
+      const vec = precomputedVectors.get(doc.id);
+      if (vec && vec.length === queryVector.length) {
+        const similarity = cosineSimilarity(queryVector, vec);
+        scoredDense.push({ id: doc.id, similarity });
+        denseSimById.set(doc.id, similarity);
+      } else {
+        missingDenseIds.push(doc.id);
+        denseSimById.set(doc.id, null);
+      }
     }
 
+    if (scoredDense.length > 0) {
+      denseActive = true;
+      scoredDense.sort((a, b) => b.similarity - a.similarity || a.id.localeCompare(b.id));
+      const rankMap = assignCompetitionRanks(scoredDense, (item) => item.similarity);
+      for (const item of scoredDense) {
+        denseRankById.set(item.id, rankMap.get(item) ?? scoredDense.length);
+      }
+      const fallbackRank = scoredDense.length + 1;
+      for (const missingId of missingDenseIds) {
+        denseRankById.set(missingId, fallbackRank);
+      }
+    }
+  }
+
+  const stage1Candidates: StageCandidate[] = founderDocs.map((doc) => {
+    const bm25 = bm25ById.get(doc.id) ?? { score: 0, rank: founderDocs.length };
+    const denseSimilarity = denseActive ? (denseSimById.get(doc.id) ?? null) : null;
+    const denseRank = denseActive ? (denseRankById.get(doc.id) ?? founderDocs.length) : null;
+
+    const rrfScore =
+      denseActive && denseRank !== null
+        ? 1 / (RRF_K + bm25.rank) + 1 / (RRF_K + denseRank)
+        : null;
+
     return {
-      ...match,
-      score: blendedScore,
-      breakdown: {
-        ...match.breakdown,
-        semantic_similarity: blendedSemantic,
-      },
-      match_reasons: reasons.slice(0, 4),
+      founder: doc.founder,
+      document: doc.text,
+      bm25_score: bm25.score,
+      bm25_rank: bm25.rank,
+      dense_similarity: denseSimilarity,
+      dense_rank: denseRank,
+      rrf_score: rrfScore,
+      rerank_score: null,
+      stage1_sort_key: rrfScore !== null ? rrfScore : bm25.score,
     };
   });
 
-  rerankedTop.sort((a, b) => b.score - a.score);
-  const remaining = deterministicMatches.slice(12);
+  if (denseActive) {
+    stage1Candidates.sort(
+      (a, b) =>
+        (b.rrf_score ?? 0) - (a.rrf_score ?? 0) ||
+        (b.dense_similarity ?? -1) - (a.dense_similarity ?? -1) ||
+        b.bm25_score - a.bm25_score ||
+        a.founder.id.localeCompare(b.founder.id)
+    );
+  } else {
+    stage1Candidates.sort(
+      (a, b) =>
+        b.bm25_score - a.bm25_score || a.founder.id.localeCompare(b.founder.id)
+    );
+  }
+
+  const stage1Top20 = stage1Candidates.slice(0, TOP_K_FOR_RERANK);
+  const stage1Tail = stage1Candidates.slice(TOP_K_FOR_RERANK);
+
+  let rerankActive = false;
+  let rerankedCount = 0;
+  let orderedCandidates = stage1Candidates;
+
+  if (rerankRequested && isJinaConfigured() && stage1Top20.length > 0 && queryDoc.trim()) {
+    const rerankResults = await rerankWithJina({
+      query: queryDoc,
+      documents: stage1Top20.map((c) => c.document),
+      topN: stage1Top20.length,
+      signal: options.signal,
+    });
+
+    if (rerankResults && rerankResults.length > 0) {
+      const scoreByIndex = new Map<number, number>();
+      for (const item of rerankResults) {
+        if (!scoreByIndex.has(item.index)) {
+          scoreByIndex.set(item.index, item.relevance_score);
+        }
+      }
+
+      if (scoreByIndex.size > 0) {
+        rerankActive = true;
+        const rerankedSlice = stage1Top20.map((candidate, idx) => ({
+          ...candidate,
+          rerank_score: scoreByIndex.get(idx) ?? null,
+        }));
+
+        rerankedCount = rerankedSlice.filter((c) => c.rerank_score !== null).length;
+
+        rerankedSlice.sort((a, b) => {
+          if (a.rerank_score !== null && b.rerank_score !== null) {
+            return (
+              b.rerank_score - a.rerank_score ||
+              b.stage1_sort_key - a.stage1_sort_key ||
+              a.founder.id.localeCompare(b.founder.id)
+            );
+          }
+          if (a.rerank_score !== null) return -1;
+          if (b.rerank_score !== null) return 1;
+          return (
+            b.stage1_sort_key - a.stage1_sort_key ||
+            a.founder.id.localeCompare(b.founder.id)
+          );
+        });
+
+        orderedCandidates = [...rerankedSlice, ...stage1Tail];
+      }
+    }
+  }
+
+  const pipelineMode: PipelineMode =
+    denseActive && rerankActive
+      ? 'hybrid_rerank'
+      : !denseActive && rerankActive
+        ? 'bm25_rerank'
+        : denseActive && !rerankActive
+          ? 'hybrid_rrf'
+          : 'bm25_only';
+
+  const presentationScores = computePresentationScores(orderedCandidates, pipelineMode);
+
+  const matches: FounderMatch[] = orderedCandidates.map((candidate, idx) => {
+    const retrieval: RetrievalTelemetry = {
+      bm25_score: candidate.bm25_score,
+      bm25_rank: candidate.bm25_rank,
+      dense_similarity: candidate.dense_similarity,
+      dense_rank: candidate.dense_rank,
+      rrf_score: candidate.rrf_score,
+      rerank_score: candidate.rerank_score,
+    };
+
+    const semanticRatio =
+      candidate.rerank_score !== null
+        ? calibrateRerankScoreToUnit(candidate.rerank_score)
+        : candidate.dense_similarity ?? presentationScores[idx] / 100;
+    const explainability = extractFounderExplainability(
+      profile,
+      candidate.founder,
+      semanticRatio
+    );
+
+    return {
+      founder: candidate.founder,
+      score: presentationScores[idx],
+      retrieval,
+      breakdown: explainability.breakdown,
+      match_reasons: explainability.match_reasons,
+      overlaps: explainability.overlaps,
+    };
+  });
 
   return {
-    matches: [...rerankedTop, ...remaining],
-    rerankedWithLlm: true,
+    matches,
+    total: matches.length,
+    pipeline_mode: pipelineMode,
+    embedding_model: denseActive ? env.JINA_EMBEDDING_MODEL : null,
+    rerank_model: rerankActive ? env.JINA_RERANK_MODEL : null,
+    reranked_count: rerankedCount,
+    reranked_with_llm: rerankActive,
   };
 }

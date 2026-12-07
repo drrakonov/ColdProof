@@ -5,6 +5,8 @@ import {
   STARTUP_STAGES,
   type FounderMatch,
   type OutreachRecord,
+  type PipelineMode,
+  type RetrievalTelemetry,
   type StartupStage,
   type UserProfile,
 } from '@founder-outreach/shared';
@@ -29,6 +31,53 @@ interface MatchesWorkspaceProps {
   onEditProfile: () => void;
 }
 
+function formatPipelineBadge(
+  mode: PipelineMode,
+  embeddingModel: string | null,
+  rerankModel: string | null,
+  rerankedCount: number
+): { label: string; className: string } {
+  switch (mode) {
+    case 'hybrid_rerank':
+      return {
+        label: `HYBRID · ${rerankModel ?? 'Jina v3'} (${rerankedCount})`,
+        className: 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]',
+      };
+    case 'bm25_rerank':
+      return {
+        label: `BM25 + NEURAL RERANK · ${rerankModel ?? 'Jina v3'} (${rerankedCount})`,
+        className: 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]',
+      };
+    case 'hybrid_rrf':
+      return {
+        label: `HYBRID RRF (k=60) · BM25 + ${embeddingModel ?? 'Jina v3'}`,
+        className: 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]',
+      };
+    case 'bm25_only':
+      return {
+        label: 'OKAPI BM25 ONLY',
+        className: 'bg-[#FAF9F6] text-[#5C5C57] border-[#E5E5E0]',
+      };
+  }
+}
+
+function formatTelemetryLine(retrieval: RetrievalTelemetry): string {
+  const parts: string[] = [];
+  if (retrieval.rerank_score !== null) {
+    parts.push(`Rerank ${retrieval.rerank_score.toFixed(2)}`);
+  } else if (retrieval.rrf_score !== null) {
+    parts.push(`RRF ${retrieval.rrf_score.toFixed(4)}`);
+  }
+  if (retrieval.dense_rank !== null) {
+    parts.push(`Vector #${retrieval.dense_rank}`);
+  }
+  parts.push(`BM25 #${retrieval.bm25_rank}`);
+  if (retrieval.rerank_score === null && retrieval.dense_rank === null) {
+    parts.push(`score ${retrieval.bm25_score.toFixed(2)}`);
+  }
+  return parts.join(' · ');
+}
+
 export function MatchesWorkspace({
   profile,
   outreachItems,
@@ -43,10 +92,13 @@ export function MatchesWorkspace({
   const [stage, setStage] = useState<StartupStage | ''>('');
   const [sector, setSector] = useState('');
   const [mxVerifiedOnly, setMxVerifiedOnly] = useState(false);
-  const [useLlmRerank, setUseLlmRerank] = useState(true);
+  const [useRerank, setUseRerank] = useState(true);
 
   const [matches, setMatches] = useState<FounderMatch[]>([]);
-  const [rerankedWithLlm, setRerankedWithLlm] = useState(false);
+  const [pipelineMode, setPipelineMode] = useState<PipelineMode>('bm25_only');
+  const [embeddingModel, setEmbeddingModel] = useState<string | null>(null);
+  const [rerankModel, setRerankModel] = useState<string | null>(null);
+  const [rerankedCount, setRerankedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
@@ -66,7 +118,8 @@ export function MatchesWorkspace({
       const response = await rankMatches(
         {
           profile_id: profile.id,
-          use_llm_rerank: useLlmRerank,
+          use_llm_rerank: useRerank,
+          use_rerank: useRerank,
           filters: {
             search: search.trim() || undefined,
             city: city || undefined,
@@ -80,7 +133,10 @@ export function MatchesWorkspace({
       if (seq !== requestSeqRef.current) return;
 
       setMatches(response.matches);
-      setRerankedWithLlm(response.reranked_with_llm);
+      setPipelineMode(response.pipeline_mode);
+      setEmbeddingModel(response.embedding_model);
+      setRerankModel(response.rerank_model);
+      setRerankedCount(response.reranked_count);
 
       if (response.matches.length > 0) {
         const stillExists = response.matches.some((m) => m.founder.id === selectedFounderId);
@@ -108,10 +164,16 @@ export function MatchesWorkspace({
       clearTimeout(timer);
       abortRef.current?.abort();
     };
-  }, [profile.updated_at, search, city, stage, sector, mxVerifiedOnly, useLlmRerank]);
+  }, [profile.updated_at, search, city, stage, sector, mxVerifiedOnly, useRerank]);
 
   const activeMatch =
     matches.find((m) => m.founder.id === selectedFounderId) ?? matches[0] ?? null;
+  const pipelineBadge = formatPipelineBadge(
+    pipelineMode,
+    embeddingModel,
+    rerankModel,
+    rerankedCount
+  );
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-4">
@@ -141,15 +203,9 @@ export function MatchesWorkspace({
 
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center text-[11px] font-mono px-2.5 py-1 rounded border ${
-                rerankedWithLlm
-                  ? 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]'
-                  : 'bg-[#FAF9F6] text-[#5C5C57] border-[#E5E5E0]'
-              }`}
+              className={`inline-flex items-center text-[11px] font-mono px-2.5 py-1 rounded border ${pipelineBadge.className}`}
             >
-              {rerankedWithLlm
-                ? `GROQ RERANKED · ${health?.groq_model ?? 'LLM'}`
-                : 'DETERMINISTIC + TF-IDF'}
+              {pipelineBadge.label}
             </span>
 
             <button
@@ -165,7 +221,7 @@ export function MatchesWorkspace({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center pt-1">
-          <div className="lg:col-span-4 relative">
+          <div className="lg:col-span-3 relative">
             <Search className="h-3.5 w-3.5 text-[#73736E] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -218,8 +274,8 @@ export function MatchesWorkspace({
             ))}
           </select>
 
-          <div className="lg:col-span-2 flex items-center justify-between gap-2 text-xs text-[#5C5C57]">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+          <div className="lg:col-span-3 flex items-center justify-between sm:justify-end gap-3 text-xs text-[#5C5C57]">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={mxVerifiedOnly}
@@ -230,17 +286,17 @@ export function MatchesWorkspace({
             </label>
 
             <label
-              className="inline-flex items-center gap-1.5 cursor-pointer select-none"
-              title="Enable batched Groq semantic rerank of top 12 candidates"
+              className="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap"
+              title="Enable Jina v3 neural reranker over the Top 20 Stage 1 candidates"
             >
               <input
                 type="checkbox"
-                checked={useLlmRerank}
-                onChange={(e) => setUseLlmRerank(e.target.checked)}
+                checked={useRerank}
+                onChange={(e) => setUseRerank(e.target.checked)}
                 className="rounded border-[#C5C5BE] text-[#1D4ED8] focus:ring-[#1D4ED8]"
               />
               <SlidersHorizontal className="h-3 w-3 text-[#73736E]" />
-              Rerank
+              Neural Rerank (Jina v3)
             </label>
           </div>
         </div>
@@ -323,6 +379,9 @@ export function MatchesWorkspace({
                       <p className="font-mono text-[11px] text-[#73736E] mt-1">
                         {founder.city}
                         {founder.remote_friendly ? ' · Remote' : ''} · {founder.stage}
+                      </p>
+                      <p className="font-mono text-[10px] tabular-nums text-[#5C5C57] mt-1">
+                        {formatTelemetryLine(match.retrieval)}
                       </p>
                     </div>
 

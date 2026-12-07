@@ -5,7 +5,6 @@ import {
   extractTextFromPdfBuffer,
 } from './resumeParser.js';
 
-// Builds a minimal single-page PDF buffer for parser tests.
 function buildMinimalPdfBuffer(lines: string[]): Buffer {
   const escapedLines = lines
     .map((line, index) => {

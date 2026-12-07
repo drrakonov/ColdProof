@@ -18,14 +18,28 @@ matchesRouter.post('/rank', async (req, res) => {
     );
   }
 
-  const filteredFounders = listFounders(request.filters ?? {});
-  const { matches, rerankedWithLlm } = await rankFoundersHybrid(profile, filteredFounders, {
-    useLlmRerank: request.use_llm_rerank,
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
   });
 
-  res.json({
-    matches,
-    total: matches.length,
-    reranked_with_llm: rerankedWithLlm,
-  });
+  const filteredFounders = listFounders(request.filters ?? {});
+  const useRerank = request.use_rerank ?? request.use_llm_rerank;
+  try {
+    const result = await rankFoundersHybrid(profile, filteredFounders, {
+      useRerank,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) {
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (controller.signal.aborted) {
+      return;
+    }
+    throw err;
+  }
 });
