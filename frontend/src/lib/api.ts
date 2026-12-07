@@ -23,6 +23,11 @@ export interface HealthStatus {
   outreach_count: number;
   groq_configured: boolean;
   groq_model: string;
+  jina_configured: boolean;
+  jina_embedding_model: string;
+  jina_rerank_model: string;
+  founder_embeddings_loaded: boolean;
+  founder_embeddings_count: number;
   smtp_configured: boolean;
   smtp_dry_run: boolean;
   timestamp: string;

@@ -52,7 +52,6 @@ function rowToProfile(row: UserProfileRow): UserProfile {
   };
 }
 
-// Reject any test_email matching a founder address or startup domain.
 export function assertSafeTestEmail(email: string, db: DatabaseSync = getDb()): void {
   const normalized = email.trim().toLowerCase();
   if (!normalized || /[<>,"\s\r\n]/.test(normalized)) {

@@ -7,7 +7,7 @@ import {
   type UserProfile,
 } from '@founder-outreach/shared';
 import { completeGroqJson } from './groqClient.js';
-import { scoreFounderDeterministically } from './matcher.js';
+import { extractFounderExplainability, type FounderExplainability } from './matcher.js';
 
 const BANNED_BUZZWORDS = [
   'hope this email finds you well',
@@ -60,7 +60,6 @@ function enforceWordCeiling(body: string, maxWords = 118): string {
     return body.trim();
   }
 
-  // Trim to the last complete sentence within maxWords.
   const paragraphs = body.trim().split(/\n\s*\n/);
   const signOff = paragraphs.length > 2 ? paragraphs[paragraphs.length - 1] : '';
   const signOffWords = signOff ? countWords(signOff) : 0;
@@ -77,15 +76,15 @@ function enforceWordCeiling(body: string, maxWords = 118): string {
 export function buildDeterministicGroundedEmail(
   profile: UserProfile,
   founder: StartupFounder,
-  match: FounderMatch
+  explainability: Pick<FounderMatch, 'overlaps'> | FounderExplainability
 ): GeneratedEmail {
   const firstName = founder.founder_name.split(/\s+/)[0] || founder.founder_name;
   const senderName = profile.name.trim() || 'Candidate';
   const roleTarget = profile.target_roles[0] || 'engineering';
-  const sharedSkills = match.overlaps.matched_skills.slice(0, 3);
+  const sharedSkills = explainability.overlaps.matched_skills.slice(0, 3);
   const topProject = profile.projects[0]?.trim();
-  const alumniTie = match.overlaps.matched_education[0];
-  const companyTie = match.overlaps.matched_companies[0];
+  const alumniTie = explainability.overlaps.matched_education[0];
+  const companyTie = explainability.overlaps.matched_companies[0];
 
   const subjectHook = sharedSkills.length > 0
     ? `${sharedSkills.slice(0, 2).join('/')} ${roleTarget.toLowerCase()} — ${founder.company_name}`
@@ -118,7 +117,7 @@ export function buildDeterministicGroundedEmail(
   const cta = `Open to a 10-minute chat next week on how I could contribute to ${founder.company_name}?\n\nBest,\n${senderName}`;
   const body = enforceWordCeiling(`${opener}\n\n${proofParts.join(' ')}\n\n${cta}`, 115);
 
-  const factsUsed = match.overlaps.shared_facts.slice(0, 4);
+  const factsUsed = explainability.overlaps.shared_facts.slice(0, 4);
   if (factsUsed.length === 0) {
     factsUsed.push(`Company milestone: ${founder.recent_hook}`);
   }
@@ -139,7 +138,7 @@ export async function generateGroundedEmail(params: {
   regenerateHint?: string;
 }): Promise<GeneratedEmail> {
   const { profile, founder, regenerateHint } = params;
-  const match = scoreFounderDeterministically(profile, founder, 0);
+  const explainability = extractFounderExplainability(profile, founder);
 
   const verifiedFactPacket = {
     candidate: {
@@ -162,7 +161,7 @@ export async function generateGroundedEmail(params: {
       education: founder.education,
       past_companies: founder.past_companies,
     },
-    verified_overlaps: match.overlaps.shared_facts,
+    verified_overlaps: explainability.overlaps.shared_facts,
     regenerate_hint: regenerateHint?.trim() || undefined,
   };
 
@@ -197,5 +196,5 @@ Return strict JSON: {"subject":"...","body":"...","grounded_facts_used":["2 to 5
     }
   }
 
-  return buildDeterministicGroundedEmail(profile, founder, match);
+  return buildDeterministicGroundedEmail(profile, founder, explainability);
 }

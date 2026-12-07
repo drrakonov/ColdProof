@@ -8,7 +8,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.resolve(__dirname, '../..');
 const repoRoot = path.resolve(backendRoot, '..');
 
-// Load .env from repo root first, then backend/.env if present
 for (const envPath of [path.join(repoRoot, '.env'), path.join(backendRoot, '.env')]) {
   if (fs.existsSync(envPath)) {
     dotenv.config({ path: envPath });
@@ -26,6 +25,12 @@ const EnvSchema = z.object({
   GROQ_API_KEY: z.string().optional().default(''),
   GROQ_MODEL: emptyToUndefined(z.string().default('openai/gpt-oss-120b')),
   GROQ_FALLBACK_MODEL: emptyToUndefined(z.string().default('openai/gpt-oss-20b')),
+  JINA_API_KEY: z.string().optional().default(''),
+  JINA_EMBEDDING_MODEL: emptyToUndefined(z.string().default('jina-embeddings-v3')),
+  JINA_EMBEDDING_DIMENSIONS: emptyToUndefined(
+    z.coerce.number().int().positive().default(512)
+  ),
+  JINA_RERANK_MODEL: emptyToUndefined(z.string().default('jina-reranker-v3')),
   GMAIL_USER: z.string().optional().default(''),
   GMAIL_APP_PASSWORD: z.string().optional().default(''),
   MAIL_FROM_NAME: emptyToUndefined(z.string().default('ColdProof Test Sandbox')),
@@ -60,6 +65,11 @@ export function isGroqConfigured(): boolean {
       env.GROQ_API_KEY !== 'your_groq_api_key_here' &&
       env.GROQ_API_KEY.trim().length > 10
   );
+}
+
+export function isJinaConfigured(): boolean {
+  const key = env.JINA_API_KEY.trim();
+  return Boolean(key && key !== 'your_jina_api_key_here');
 }
 
 export function isSmtpConfigured(): boolean {

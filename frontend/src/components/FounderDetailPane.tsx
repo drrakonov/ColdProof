@@ -34,7 +34,7 @@ export function FounderDetailPane({
   health,
   onOutreachUpdated,
 }: FounderDetailPaneProps) {
-  const { founder, score, breakdown, overlaps } = match;
+  const { founder, score, retrieval, overlaps } = match;
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [showMxDetails, setShowMxDetails] = useState(false);
 
@@ -120,19 +120,42 @@ export function FounderDetailPane({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-3 border-t border-[#E5E5E0]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#E5E5E0]">
           {[
-            ['Skills', breakdown.skill_overlap],
-            ['Sector', breakdown.sector_fit],
-            ['Location', breakdown.location_fit],
-            ['Stage', breakdown.stage_fit],
-            ['Affinity', breakdown.background_affinity],
-            ['Semantic', breakdown.semantic_similarity],
-          ].map(([label, val]) => (
-            <div key={String(label)} className="rounded bg-[#FAF9F6] border border-[#E5E5E0] p-2">
-              <div className="text-[10px] font-mono uppercase text-[#73736E]">{label}</div>
+            {
+              label: 'Neural Rerank',
+              value: retrieval.rerank_score !== null ? retrieval.rerank_score.toFixed(3) : '—',
+              sub:
+                retrieval.rerank_score !== null
+                  ? health?.jina_rerank_model ?? 'jina-reranker-v3'
+                  : 'Stage 1 order',
+            },
+            {
+              label: 'Dense Vector',
+              value:
+                retrieval.dense_similarity !== null
+                  ? retrieval.dense_similarity.toFixed(3)
+                  : '—',
+              sub: retrieval.dense_rank !== null ? `Vector #${retrieval.dense_rank}` : 'Offline',
+            },
+            {
+              label: 'RRF (k=60)',
+              value: retrieval.rrf_score !== null ? retrieval.rrf_score.toFixed(4) : '—',
+              sub: retrieval.rrf_score !== null ? 'Stage 1 fusion' : 'Single-list',
+            },
+            {
+              label: 'Okapi BM25',
+              value: retrieval.bm25_score.toFixed(2),
+              sub: `Lexical #${retrieval.bm25_rank}`,
+            },
+          ].map((metric) => (
+            <div key={metric.label} className="rounded bg-[#FAF9F6] border border-[#E5E5E0] p-2">
+              <div className="text-[10px] font-mono uppercase text-[#73736E]">{metric.label}</div>
               <div className="text-xs font-mono tabular-nums font-semibold text-[#111111] mt-0.5">
-                {val}%
+                {metric.value}
+              </div>
+              <div className="text-[10px] font-mono text-[#73736E] truncate mt-0.5">
+                {metric.sub}
               </div>
             </div>
           ))}
@@ -249,7 +272,7 @@ export function FounderDetailPane({
           overlaps.matched_education.length === 0 &&
           overlaps.matched_companies.length === 0 ? (
             <span className="text-xs text-[#5C5C57]">
-              Ranked on stage/location alignment and product-level semantic overlap.
+              No direct token overlaps extracted; ranked via lexical and semantic retrieval.
             </span>
           ) : null}
         </div>

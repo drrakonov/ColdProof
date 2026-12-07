@@ -18,7 +18,6 @@ function getClient(): Groq | null {
   return groqClient;
 }
 
-// Strip markdown code fences and parse the outermost JSON object from LLM output.
 export function parseJsonObject(raw: string): unknown {
   const stripped = raw
     .trim()
@@ -41,7 +40,6 @@ export interface GroqJsonResult<T> {
   model: string;
 }
 
-// Tries GROQ_MODEL then GROQ_FALLBACK_MODEL; returns null when unconfigured or on failure.
 export async function completeGroqJson<TSchema extends z.ZodTypeAny>(options: {
   systemPrompt: string;
   userPrompt: string;
